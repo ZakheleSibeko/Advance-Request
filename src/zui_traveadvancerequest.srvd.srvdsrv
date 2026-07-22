@@ -1,0 +1,4 @@
+@EndUserText.label: 'Service definition'
+define service ZUI_TraveAdvanceRequest {
+  expose ZC_TRAVELADVANCEREQUEST;
+}

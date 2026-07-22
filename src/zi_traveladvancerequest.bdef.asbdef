@@ -1,0 +1,61 @@
+managed implementation in class zbp_i_traveladvancerequest unique;
+strict ( 2 );
+
+with draft;
+
+define behavior for ZI_TravelAdvanceRequest alias TravelAdvanceRequest
+draft table ztadv_request_d
+persistent table ztadv_request
+lock master total etag LastChangedAt
+authorization master ( instance )
+etag master LastChangedAt
+{
+  create ( authorization : global );
+  update;
+  delete;
+
+  draft action Edit;
+  draft action Resume;
+  draft action Activate optimized;
+  draft action Discard;
+  draft determine action Prepare {
+
+  validation validate_amount;
+  validation validate_cost_code;
+  validation validate_not_locked_for_edit;
+  }
+
+  event submitted;
+
+  field ( readonly, numbering : managed ) RequestId;
+  field ( readonly ) Status, FiDocNumber, CreatedBy, CreatedAt, LastChangedBy, LastChangedAt;
+
+  determination set_initial_value on modify { create; }
+  determination check_budget on modify { field Amount, CostCenter; }
+
+  validation validate_amount on save { field Amount; }
+  validation validate_cost_code on save { field CostCenter; }
+  validation validate_not_locked_for_edit on save { field Status; }
+
+  action submit result [1] $self;
+  action approve result [1] $self;
+  action reject result [1] $self;
+  action mark_posted result [1] $self;
+
+
+  mapping for ztadv_request {
+        RequestId     = request_id;
+        EmployeeId    = employee_id;
+        CostCenter    = cost_center;
+        CompanyCode   = company_code;
+        Amount        = amount;
+        Currency      = currency;
+        TripPurpose   = trip_purpose;
+        Status        = status;
+        FiDocNumber   = fi_doc_number;
+        CreatedBy     = created_by;
+        CreatedAt     = created_at;
+        LastChangedBy = last_changed_by;
+        LastChangedAt = last_changed_at;
+  }
+}
