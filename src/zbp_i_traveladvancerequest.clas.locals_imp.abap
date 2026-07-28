@@ -141,25 +141,39 @@ CLASS lhc_RequestAndSettlement IMPLEMENTATION.
    " read the fields we need ourselves - never hand the framework's keys
    " parameter to an external class ( see the note in the section 6.1 on why
    " that fails ). zcl_co_budget_check gets only plain scalar values.
-    DATA over_budget_keys LIKE keys.
+    DATA over_budget_keys TYPE TABLE FOR ACTION IMPORT ZI_TravelAdvanceRequest~submit.
 
     READ ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
               ENTITY TravelAdvanceRequest
-              FIELDS ( CostCenter Amount Currency )
+              FIELDS ( RequestId CostCenter Amount Currency  )
               WITH CORRESPONDING #( keys )
               RESULT DATA(advances).
 
     LOOP AT advances INTO DATA(advance).
-      DATA(is_available) = zcl_co_budget_check=>is_budget_available(
-                                                                     cost_center = advance-CostCenter
-                                                                     amount      = advance-Amount
-                                                                     currency    = advance-Currency ).
+    " Skips check if Cost center or Amount are not yet filled in
+     IF advance-CostCenter IS INITIAL OR advance-Amount <= 0.
+      CONTINUE.
+     ENDIF.
+
+     " Skip terminal/completed status
+     IF advance-Status = 'REJECTED' OR advance-Status = 'COMPLETED'.
+      CONTINUE.
+     ENDIF.
+
+     " Perfom budget evaluation via helper
+     DATA(is_available) = zcl_co_budget_check=>is_budget_available(
+                                                                     iv_cost_center = advance-CostCenter
+                                                                     iv_request_id  = advance-RequestId
+                                                                     iv_amount      = advance-Amount
+                                                                     iv_currency    = advance-Currency ).
+      " Collect keys where budget is exceeded
       IF is_available = abap_false.
          APPEND VALUE #( %tky = advance-%tky ) TO over_budget_keys.
       ENDIF.
 
     ENDLOOP.
 
+    " Update status dynamically only if over budget
     IF over_budget_keys IS NOT INITIAL.
       MODIFY ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
                   ENTITY TravelAdvanceRequest
@@ -181,22 +195,54 @@ CLASS lhc_RequestAndSettlement IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD validate_amount.
-    READ ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
-               ENTITY TravelAdvanceRequest
-               FIELDS ( Amount )
-               WITH CORRESPONDING #( keys )
-               RESULT DATA(advances).
 
-     LOOP AT advances INTO DATA(advance) WHERE Amount <= 0.
-       APPEND VALUE #( %tky = advance-%tky ) TO failed-TravelAdvanceRequest.
-       APPEND VALUE #(
-                       %tky = advance-%tky
-                       %msg = new_message_with_text(
-                                                    severity = if_abap_behv_message=>severity-error
-                                                    text     = 'Amount invalid'
-                                                   )
-                                                  ) TO reported-TravelAdvanceRequest.
-     ENDLOOP.
+      DATA(lo_Budget_check) = NEW zcl_co_budget_check(  ).
+
+      " Read request information for validation.
+      READ ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
+             ENTITY TravelAdvanceRequest
+             FIELDS ( RequestId CostCenter Amount Currency )
+             WITH CORRESPONDING #( keys )
+             RESULT DATA(lt_advances).
+
+      LOOP AT lt_advances INTO DATA(ls_advance).
+         IF ls_advance-Amount <= 0.
+           APPEND VALUE #( %tky = ls_advance-%tky ) TO failed-traveladvancerequest.
+           APPEND VALUE #( %tky = ls_advance-%tky
+                           %msg = NEW zcx_travel_advance(
+                                                        severity = if_abap_behv_message=>severity-error
+                                                        textid   = zcx_travel_advance=>amount_invalid )
+                                                        %element-Amount = if_abap_behv=>mk-on
+                                                        ) TO reported-traveladvancerequest.
+                                                        CONTINUE.
+         ENDIF.
+
+         " Skip terminal or completed statuses
+         IF ls_advance-Status = 'REJECTED' OR ls_advance-Status = 'COMPLETED'.
+          CONTINUE.
+         ENDIF.
+
+         " -------------- Budget validation via helper method -------------- "
+         DATA(ls_budget_result) = lo_budget_check->check_budget(
+           iv_cost_center = ls_advance-CostCenter
+           iv_request_id  = ls_advance-RequestId
+           iv_req_amount  = ls_advance-Amount
+           iv_currency    = ls_advance-Currency
+         ).
+
+         " Evaluate if active request + new amount exceed planned amoount
+         IF ls_budget_result-is_exceeded = abap_true.
+           APPEND VALUE #( %tky = ls_advance-%tky
+                           %msg = new_message_with_text(
+                                  severity = if_abap_behv_message=>severity-error
+                                  text     = |Budget exceeded for Cost center { ls_advance-CostCenter }. | &&
+                                             |Requested total: { ls_budget_result-requested_amount }, planned: { ls_budget_result-planned_amount } | )
+                                              ) TO reported-traveladvancerequest.
+         ENDIF.
+
+
+      ENDLOOP.
+
 
   ENDMETHOD.
 
