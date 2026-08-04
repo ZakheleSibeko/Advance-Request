@@ -26,6 +26,12 @@
      <MSGNR>003</MSGNR>
      <TEXT>Edit not allowed</TEXT>
     </T100>
+    <T100>
+     <SPRSL>E</SPRSL>
+     <ARBGB>ZTADV_MSG</ARBGB>
+     <MSGNR>004</MSGNR>
+     <TEXT>Not authorized to approve</TEXT>
+    </T100>
    </T100>
   </asx:values>
  </asx:abap>

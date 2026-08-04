@@ -253,32 +253,63 @@ CLASS lhc_RequestAndSettlement IMPLEMENTATION.
    " the validation logic and error handling below stay identical.
 
    READ ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
-              ENTITY TravelAdvanceRequest
-              FIELDS ( CostCenter CompanyCode )
-              WITH CORRESPONDING #( keys )
-              RESULT DATA(advances).
+             ENTITY TravelAdvanceRequest
+             FIELDS ( CostCenter CompanyCode )
+             WITH CORRESPONDING #( keys )
+             RESULT DATA(Advances).
 
-   IF advances IS NOT INITIAL.
-    " Bulk select all valid, unblocked cost centers matching the request
-     SELECT CostCenter, CompanyCode
-      FROM ZI_COSTCTR WITH PRIVILEGED ACCESS
-      FOR ALL ENTRIES IN @Advances
-      WHERE CostCenter  = @advances-CostCenter
-        AND CompanyCode = @advances-CompanyCode
-        INTO TABLE @DATA(valid_cost_center).
-    ENDIF.
+   IF advances IS INITIAL.
+    RETURN.
+   ENDIF.
 
-    LOOP AT advances INTO DATA(advance).
-     IF NOT LINE_EXISTS( valid_cost_center[ CostCenter  = advance-CostCenter
-                                            CompanyCode = advance-CompanyCode ] ).
-       APPEND VALUE #( %tky = advance-%tky ) TO failed-traveladvancerequest.
-       APPEND VALUE #( %tky = advance-%tky
+   " bULK select all matching Cost center outside the loop to avoid SELECT within LOOP/IF.
+   SELECT cost_center, company_code, is_blocked
+     FROM ztadv_costctr
+     FOR ALL ENTRIES IN @advances
+     WHERE cost_center  = @advances-CostCenter
+       AND company_code = @advances-CompanyCode
+       INTO TABLE @DATA(lt_valid_cost_center).
+
+   " Sort to allow binary search or fast table reads
+   SORT lt_valid_cost_center BY cost_center company_code.
+
+   LOOP AT Advances INTO DATA(ls_advance).
+    "Handle missing cost center entry
+     IF ls_advance-CostCenter IS INITIAL.
+       APPEND VALUE #( %tky = ls_advance-%tky ) TO failed-traveladvancerequest.
+       APPEND VALUE #( %tky = ls_advance-%tky
                        %msg = NEW zcx_travel_advance(
-                                            severity = if_abap_behv_message=>severity-error
-                                            textid = zcx_travel_advance=>cost_center_invalid )
+                              severity = if_abap_behv_message=>severity-error
+                              textid   = zcx_travel_advance=>cost_center_invalid )
+                              ) TO reported-traveladvancerequest.
+       CONTINUE.
+     ENDIF.
+
+     "validate existing against pre-fetched internal table
+     READ TABLE lt_valid_cost_center INTO DATA(ls_valid_cc)
+       WITH KEY cost_center  = ls_advance-CostCenter
+                company_code = ls_advance-CompanyCode
+       BINARY SEARCH.
+
+     IF sy-subrc <> 0.
+       " Invalid cost center / company code combination
+       APPEND VALUE #( %tky = ls_advance-%tky ) TO failed-traveladvancerequest.
+       APPEND VALUE #( %tky = ls_advance-%tky
+                       %msg = NEW zcx_travel_advance(
+                                      severity = if_abap_behv_message=>severity-error
+                                      textid   = zcx_travel_advance=>cost_center_invalid )
+                                      %element-CostCenter = if_abap_behv=>mk-on
+                                      ) TO reported-traveladvancerequest.
+        ELSEIF ls_valid_cc-is_blocked = abap_true.
+          APPEND VALUE #( %tky = ls_advance-%tky ) TO failed-traveladvancerequest.
+          APPEND VALUE #( %tky = ls_advance-%tky
+                          %msg = new_message_with_text(
+                                           severity = if_abap_behv_message=>severity-error
+                                           text     = '| Cost center { ls_advance-CostCenter } is blocked for posting. |' )
+                                           %element-Costcenter = if_abap_behv=>mk-on
                                             ) TO reported-traveladvancerequest.
      ENDIF.
-    ENDLOOP.
+   ENDLOOP.
 
   ENDMETHOD.
 
