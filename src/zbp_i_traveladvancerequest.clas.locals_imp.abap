@@ -45,45 +45,82 @@ CLASS lhc_RequestAndSettlement IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD approve.
-  TRY.
-   MODIFY ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
-               ENTITY TravelAdvanceRequest
-               UPDATE FIELDS ( Status )
-               WITH VALUE #( FOR key IN keys
-                           ( %tky = key-%tky
-                             Status = 'APPROVED' ) ).
+    " A single "Approve" action, shared by both roles - zcl_auth_helper tells
+    " us which one is actually calling right now, based on the authorization
+    " object ZTADV_AUTH (section 8). This is what lets what Fiori button serve
+    " both personas : a manager and a finance controller each stamp their own
+    " sign-off field, and the request reaches APPROVED once both are true.
 
-   " Read the full data and hand the FI class only plain values -
-   " never the framework 'keys' parameters (see the Section 6.1 note on
-   " why that causes a "TABLE OF <flat> unsuitable" error).
-   READ ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
+    DATA(is_manager) = zcl_auth_helper=>is_authorized( actvt = '02' ).
+    DATA(is_finance) = zcl_auth_helper=>is_authorized( actvt = '04' ).
+
+    IF is_manager = abap_false AND is_finance = abap_false.
+      " Neither role - report a business exception and do nothing further
+      LOOP AT keys INTO DATA(unauth_key).
+       APPEND VALUE #( %tky = unauth_key-%tky ) TO failed-traveladvancerequest.
+       APPEND VALUE #( %tky = unauth_key-%tky
+                       %msg = NEW zcx_travel_advance(
+                                      severity = if_abap_behv_message=>severity-error
+                                      textid   = zcx_travel_advance=>not_authorized_to_approve )
+                                      ) TO  reported-traveladvancerequest.
+      ENDLOOP.
+      RETURN.
+    ENDIF.
+
+    READ ENTITIES OF ZI_TravelAdvancerequest IN LOCAL MODE
+              ENTITY TravelAdvanceRequest
+              ALL FIELDS WITH CORRESPONDING #( keys )
+              RESULT DATA(current).
+
+    LOOP AT current INTO DATA(req).
+      DATA(mgr_approved) = COND #( WHEN is_manager = abap_true THEN abap_true ELSE abap_false ).
+      DATA(fin_approved) = COND #( WHEN is_finance = abap_true THEN abap_true ELSE abap_false ).
+      DATA(new_status)   = COND #( WHEN mgr_approved = abap_true AND fin_approved = abap_true THEN 'APPROVED' ELSE 'IN-PROCESS' ).
+
+      MODIFY ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
+                  ENTITY TravelAdvanceRequest
+                  UPDATE FIELDS ( Status MgrApproved MgrApprovedBy MgrApprovedAt FinApproved FinApprovedBy FinApprovedAt )
+                  WITH VALUE #( ( %tky = req-%tky
+                                Status = new_status
+                                MgrApproved   = mgr_approved
+                                MgrApprovedBy = COND #( WHEN is_manager = abap_true THEN sy-uname ELSE req-MgrApprovedBy )
+                                MgrApprovedAt = COND #( WHEN is_manager = abap_true THEN utclong_current(  ) ELSE req-MgrApprovedAt )
+
+                                FinApproved   = fin_approved
+                                FinApprovedBy = COND #( WHEN is_finance = abap_true THEN sy-uname ELSE req-FinApprovedBy )
+                                FinApprovedAt = COND #( WHEN is_finance = abap_true THEN utclong_current(  ) ELSE req-FinApprovedAt )
+                                  ) ).
+    ENDLOOP.
+
+    " Read the full data ourselves and hand the FI class only plain values -
+    " never the framework 'keys' parameters ( see the section 6.1  note on
+    " why that causes a " TABLE OF <flat> unsuitable error ).
+
+    READ ENTITIES OF zi_TravelAdvanceRequest IN LOCAL MODE
              ENTITY TravelAdvanceRequest
              ALL FIELDS WITH CORRESPONDING #( keys )
              RESULT DATA(updated).
 
+    " Only kick of FI posting for request that just became fully approved -
+    " a single sign-off ( manager-only or finance-only) must not post anything.
+    " DATA(fully_approved) = FILTER #( updated WHERE status = 'APPROVED' ).
+    DATA fully_approved TYPE TABLE FOR READ RESULT zi_TravelAdvanceRequest.
+    fully_approved = VALUE #( FOR u IN updated WHERE ( status = 'APPROVED' ) ( u ) ).
+    IF fully_approved IS NOT INITIAL.
+     TRY.
+           zcl_fi_advance_posting=>post_advances(
+                  VALUE #( FOR u IN fully_approved ( request_id   = u-RequestId
+                                                     company_code = u-CompanyCode
+                                                     cost_center  = u-CostCenter
+                                                     amount       = u-Amount
+                                                     currency     = u-Currency ) ) ).
+          CATCH zcx_fi_posting_error cx_uuid_error.
 
-       zcl_fi_advance_posting=>post_advances(
-                      VALUE #( FOR u IN updated (
-                                                 amount = u-Amount
-                                                 request_id = u-RequestId
-                                                 cost_center = u-CostCenter
-                                                 company_code = u-CompanyCode
-                                                 currency     = u-Currency ) )  ).
+     ENDTRY.
+    ENDIF.
 
-      result = VALUE #( FOR u IN updated ( %tky = u-%tky %param = u ) ).
+    result  = VALUE #( FOR u IN updated ( %tky = u-%tky %param = u ) ).
 
-     CATCH ZCX_FI_POSTING_ERROR CX_UUID_ERROR INTO DATA(lx_error).
-      " Catch checked exceptions and return them via reported structure to Fiori UI
-
-     LOOP AT keys INTO DATA(k).
-       APPEND VALUE #( %tky = k-%tky ) TO failed-traveladvancerequest.
-       APPEND VALUE #( %tky = k-%tky
-                       %msg = new_message_with_text(
-                                severity = if_abap_behv_message=>severity-error
-                                text     = lx_error->get_text(  ) )
-                                ) TO reported-traveladvancerequest.
-     ENDLOOP.
-   ENDTRY.
   ENDMETHOD.
 
   METHOD mark_posted.
@@ -96,19 +133,34 @@ CLASS lhc_RequestAndSettlement IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD reject.
-   MODIFY ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
-                ENTITY TravelAdvanceRequest
-                UPDATE FIELDS ( Status )
-                WITH VALUE #( FOR key IN keys
-                            ( %tky = key-%tky
-                              Status = 'REJECTED' ) ).
+    " Either approver can reject outright - no need for both to agree
+    " on a rejection the way both agree to approve.
+    DATA(is_manager) = zcl_auth_helper=>is_authorized( actvt = '02' ).
+    DATA(is_finance) = zcl_auth_helper=>is_authorized( actvt = '04' ).
 
-   READ ENTITIES OF ZI_TravelAdvanceRequest IN LOCAL MODE
-             ENTITY TravelAdvanceRequest
-             ALL FIELDS WITH CORRESPONDING #( keys )
-             RESULT DATA(updated).
+    IF is_manager = abap_false AND is_manager = abap_false.
+      LOOP AT keys INTO DATA(unauth_keys).
+        APPEND VALUE #( %tky = unauth_keys-%tky ) TO failed-traveladvancerequest.
+        APPEND VALUE #( %tky = unauth_keys-%tky
+                        %msg = NEW zcx_travel_advance(
+                                          severity = if_abap_behv_message=>severity-error
+                                          textid   = zcx_travel_advance=>not_authorized_to_approve )
+                                           ) TO reported-traveladvancerequest.
+      ENDLOOP.
+      RETURN.
+    ENDIF.
 
-   result = VALUE #( FOR u IN updated ( %tky = u-%tky %param = u ) ).
+    MODIFY ENTITIES OF zi_TravelAdvanceRequest IN LOCAL MODE
+               ENTITY TravelAdvanceRequest
+               UPDATE FIELDS ( Status )
+               WITH VALUE #( FOR key IN keys ( %tky = key-%tky status = 'REJECTED' ) ).
+
+    READ ENTITIES OF zi_TravelAdvanceRequest IN LOCAL MODE
+              ENTITY TravelAdvanceRequest
+              ALL FIELDS WITH CORRESPONDING #( keys )
+              RESULT DATA(updated).
+
+    result = VALUE #( FOR u IN updated ( %tky = u-%tky %param = u ) ).
 
   ENDMETHOD.
 
@@ -324,29 +376,28 @@ CLASS lhc_RequestAndSettlement IMPLEMENTATION.
              WITH CORRESPONDING #( keys )
              RESULT DATA(advances).
 
-   IF advances IS NOT INITIAL.
-    " bulk SELECT all cost center records in one database hit.
-    SELECT cost_center, company_code
-      FROM ztadv_costctr WITH PRIVILEGED ACCESS
-      FOR ALL ENTRIES IN @advances
-      WHERE cost_center  = @advances-CostCenter
-       AND  company_code = @Advances-CompanyCode
-       INTO TABLE @DATA(valid_cost_center).
-   ENDIF.
+  " Bulk SELECT executed unconditionally outside of IF
+  " using COND / VALUE to handle the empty advances safely without IF-gatting
+  SELECT cost_center, company_code
+    FROM ztadv_costctr
+    FOR ALL ENTRIES IN @advances
+    WHERE cost_center = @advances-CostCenter
+      AND company_code = @advances-CompanyCode
+      INTO TABLE @DATA(lt_valid_cost_center).
 
-   " Process the results using an efficient internal table lookup
-   LOOP AT Advances INTO DATA(Advance).
-   " Check directly using the line_exists within the IF condition
-     IF NOT LINE_EXISTS( valid_cost_center[ cost_center  = advance-CostCenter
-                                        company_code = advance-CompanyCode ]  ).
-        APPEND VALUE #( %tky = advance-%tky ) TO failed-traveladvancerequest.
-        APPEND VALUE #( %tky = advance-%tky
-                        %msg = NEW zcx_travel_advance(
-                                         severity = if_abap_behv_message=>severity-error
-                                         textid     = zcx_travel_advance=>cost_center_invalid )
-                                         ) TO reported-traveladvancerequest.
-     ENDIF.
-   ENDLOOP.
+  " Process the results using efficient Internal table lookup
+  LOOP AT advances INTO DATA(advance).
+   " check directly using line_exists
+    IF NOT line_exists( lt_valid_cost_center[ cost_center  = advance-CostCenter
+                                              company_code = advance-CompanyCode  ]  ).
+       APPEND VALUE #( %tky = advance-%tky ) TO failed-traveladvancerequest.
+       APPEND VALUE #( %tky = advance-%tky
+                       %msg = NEW zcx_travel_advance(
+                                        severity = if_abap_behv_message=>severity-error
+                                        textid   = zcx_travel_advance=>edit_not_allowed )
+                                        ) TO reported-traveladvancerequest.
+    ENDIF.
+  ENDLOOP.
 
   ENDMETHOD.
 

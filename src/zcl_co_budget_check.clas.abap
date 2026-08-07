@@ -60,7 +60,7 @@ CLASS zcl_co_budget_check IMPLEMENTATION.
    SELECT SUM( Amount )
          FROM ztadv_request
         WHERE cost_center = @iv_cost_center
-          AND Status IN ( 'SUBMITTED', 'APPROVED', 'IN-PROCESS' )
+          AND ( status = 'PROCESS' OR status = 'APPROVED' )
           AND request_id <> @iv_request_id
           INTO @lv_active_total.
 

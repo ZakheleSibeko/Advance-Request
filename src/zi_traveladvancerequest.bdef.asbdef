@@ -52,6 +52,12 @@ etag master LastChangedAt
         Currency      = currency;
         TripPurpose   = trip_purpose;
         Status        = status;
+        MgrApproved   = mgr_approved;
+        MgrApprovedBy = mgr_approved_by;
+        MgrApprovedAt = mgr_approved_at;
+        FinApproved   = fin_approved;
+        FinApprovedBy = fin_approved_by;
+        FinApprovedAt = fin_approved_at;
         FiDocNumber   = fi_doc_number;
         CreatedBy     = created_by;
         CreatedAt     = created_at;
